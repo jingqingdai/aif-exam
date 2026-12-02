@@ -108,6 +108,10 @@ a { color: var(--brand); text-decoration: none; }
 }
 .icon-btn:hover { background: var(--bg-soft); color: var(--text); }
 .icon-btn svg { width: 18px; height: 18px; }
+.speak-btn { color: var(--brand); }
+.speak-btn.on { background: var(--brand); color: #fff; animation: speakPulse 1.2s ease-in-out infinite; }
+@keyframes speakPulse { 0%,100% { opacity: 1; } 50% { opacity: .62; } }
+@media (prefers-reduced-motion: reduce) { .speak-btn.on { animation: none; } }
 
 .layout { flex: 1; display: flex; min-height: 0; }
 

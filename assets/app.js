@@ -28,6 +28,8 @@
     trash: '<path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13"/>',
     grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
     arrowUp: '<path d="M12 19V5M5 12l7-7 7 7"/>',
+    volume: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
+    volumeX: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 5 6M21 9l-5 6"/>',
   };
   const svg = (k, cls) =>
     `<svg class="${cls || ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${I[k] || ''}</svg>`;
@@ -49,7 +51,7 @@
   const BOX_MIN = [0, 6 * 60, 24 * 60, 3 * 1440, 7 * 1440, 16 * 1440]; // minutes
 
   /* ---------------------------------------------------------------- state */
-  const DEFAULT_SETTINGS = { lang: 'zh', theme: 'auto', shuffle: false, autoNext: false, examCount: 60, examMin: 90, examScope: 'all' };
+  const DEFAULT_SETTINGS = { lang: 'zh', theme: 'auto', shuffle: false, autoNext: false, examCount: 60, examMin: 90, examScope: 'all', speakRate: 1, speakDetail: 'brief', speakAuto: false };
 
   const S = {
     qs: [],
@@ -429,6 +431,172 @@
     return Math.max(0, Math.ceil((target - now) / 86400000));
   }
 
+  /* ================================================================ SPEECH (Web Speech API) */
+  // 浏览器内置语音合成：免费、无需联网、无需 API key。
+  // 中文用中文语音，英文用英文语音；考试模式只念题干和选项，不泄露答案。
+  const Speech = (() => {
+    const synth = window.speechSynthesis;
+    const ok = !!(synth && typeof SpeechSynthesisUtterance !== 'undefined');
+    let segs = [];
+    let i = 0;
+    let key = null;        // 当前正在朗读的题目标识
+    let gen = 0;           // 代次令牌，避免 cancel() 的异步 onend 串台
+    let onState = null;
+    let autoKey = null;    // 自动朗读去重
+
+    const voices = () => { try { return synth ? (synth.getVoices() || []) : []; } catch (e) { return []; } };
+    const isActive = (k) => !!(ok && key === k && synth.speaking);
+
+    function pickVoice(langCode) {
+      const want = (langCode || '').toLowerCase().replace('_', '-');
+      const base = want.split('-')[0];
+      const list = voices();
+      let cand = list.filter((v) => {
+        const l = (v.lang || '').toLowerCase().replace('_', '-');
+        return l === want || l.indexOf(want + '-') === 0 || (want.indexOf('-') < 0 && l.indexOf(base) === 0);
+      });
+      if (!cand.length && list.length) cand = list; // 找不到匹配语音时让系统自己选
+      const local = cand.filter((v) => v.localService);
+      return local[0] || cand[0] || null;
+    }
+
+    function notify() { if (onState) onState(); }
+
+    function stop(clearAuto) {
+      gen++;
+      if (ok) { try { synth.cancel(); } catch (e) {} }
+      segs = []; i = 0; key = null;
+      if (clearAuto) autoKey = null;
+      notify();
+    }
+
+    function step(myGen) {
+      if (myGen !== gen) return;
+      if (!ok || i >= segs.length) { key = null; notify(); return; }
+      const s = segs[i++];
+      let u;
+      try { u = new SpeechSynthesisUtterance(s.text); } catch (e) { key = null; notify(); return; }
+      const v = pickVoice(s.lang);
+      if (v) { u.voice = v; u.lang = v.lang; } else { u.lang = s.lang; }
+      u.rate = Math.max(0.5, Math.min(2, Number(S.settings.speakRate) || 1));
+      u.pitch = 1;
+      u.volume = 1;
+      u.onstart = () => { if (myGen === gen) notify(); };
+      u.onend = () => { if (myGen === gen) step(myGen); };
+      u.onerror = () => { if (myGen === gen) step(myGen); };
+      try { synth.speak(u); }
+      catch (e) { key = null; notify(); }
+    }
+
+    function play(segments, newKey) {
+      if (!ok) { toast('这个浏览器不支持语音朗读'); return; }
+      if (key === newKey && synth.speaking) { stop(); return; } // 再点一次 = 停止
+      gen++;
+      try { synth.cancel(); } catch (e) {}
+      const myGen = gen;
+      segs = (segments || []).filter((s) => s && s.text && s.text.trim());
+      i = 0; key = newKey || null;
+      if (!segs.length) { key = null; notify(); return; }
+      notify();
+      step(myGen); // 必须由点击手势直接触发（iOS 限制）
+    }
+
+    // 预热语音列表：部分浏览器首次 getVoices() 为空
+    if (ok && typeof speechSynthesis.addEventListener === 'function') {
+      try { speechSynthesis.addEventListener('voiceschanged', () => {}); } catch (e) {}
+    }
+
+    return {
+      ok, isActive, play, stop,
+      setOnState(fn) { onState = fn; },
+      markAuto(k) { autoKey = k; },
+      getAutoKey() { return autoKey; },
+    };
+  })();
+
+  // 依据当前语言模式组装朗读文本。forceLang 按实际文字判断，中文段落用中文语音。
+  function speakSegments(q, withAnswer) {
+    const segs = [];
+    const guess = (t) => (/[\u3400-\u9fff]/.test(String(t)) ? 'zh-CN' : 'en-US');
+    const add = (text, force) => {
+      const t = String(text == null ? '' : text).replace(/<[^>]*>/g, '').trim();
+      if (t) segs.push({ text: t, lang: force || guess(t) });
+    };
+    const L = lang();
+    const readZh = (L === 'zh' || L === 'both');
+    const readEn = (L === 'en' || L === 'both');
+
+    add(stemText(q), readZh ? 'zh-CN' : 'en-US');
+    if (L === 'both' && stemAlt(q)) add(stemAlt(q), 'en-US');
+    q.options.forEach((o) => {
+      add((readZh ? (o.key + '、') : (o.key + '. ')) + optText(o), readZh ? 'zh-CN' : 'en-US');
+      if (L === 'both' && optAlt(o)) add(optAlt(o), 'en-US');
+    });
+
+    if (withAnswer) {
+      const ans = q.answer.join(L === 'en' ? ', ' : '、');
+      add((L === 'en' ? 'Correct answer: ' : '正确答案：') + (ans || (L === 'en' ? 'see explanation' : '见解析')), readZh ? 'zh-CN' : 'en-US');
+      if (q.options.length) {
+        q.options.filter((o) => q.answer.indexOf(o.key) >= 0).forEach((o) => add(optText(o), readZh ? 'zh-CN' : 'en-US'));
+      }
+      const tip = tipText(q);
+      if (tip) add((L === 'en' ? 'Key point: ' : '记忆点：') + tip, readZh ? 'zh-CN' : 'en-US');
+      if ((S.settings.speakDetail || 'brief') === 'full') {
+        const e = explText(q);
+        if (e) add(e, readZh ? 'zh-CN' : 'en-US');
+      }
+    }
+    return segs;
+  }
+
+  // 各视图是否允许朗读答案：考试的进行中绝不能泄露答案
+  function speakWithAnswer(q) {
+    const r = S.route.name;
+    if (r === 'rapid' || r === 'q') return true;
+    if (r === 'practice') return !!(S.session && S.session.revealed[q.id]);
+    if (r === 'cards') return !!(S.session && S.session.revealed[q.id]);
+    return false; // exam / home / ...
+  }
+
+  function speakBtn(q) {
+    const withAns = speakWithAnswer(q);
+    const k = 'q' + q.id + (withAns ? '-a' : '-q');
+    const active = Speech.isActive(k);
+    return `<button class="icon-btn speak-btn ${active ? 'on' : ''}" data-act="speak" data-qid="${q.id}" data-withans="${withAns ? '1' : '0'}" data-skey="${k}" title="${active ? '停止朗读' : '朗读这道题'}" aria-label="朗读这道题">${svg(active ? 'volumeX' : 'volume')}</button>`;
+  }
+
+  // 只刷新朗读按钮外观，不整页重渲染（重渲染会打断正在进行的朗读）。
+  function refreshSpeakButtons() {
+    document.querySelectorAll('.speak-btn').forEach((b) => {
+      const on = Speech.isActive(b.dataset.skey);
+      b.classList.toggle('on', on);
+      b.title = on ? '停止朗读' : '朗读这道题';
+      const inner = svg(on ? 'volumeX' : 'volume');
+      if (b.innerHTML !== inner) b.innerHTML = inner;
+    });
+  }
+  // 语音状态变化时（开始/结束/出错）统一刷新按钮
+  Speech.setOnState(refreshSpeakButtons);
+
+  // 自动朗读：仅在开启 speakAuto 时，切到新题/翻面后朗读当前题。
+  // 调用点都位于用户点击手势链内（满足移动端浏览器的自动播放限制）。
+  function autoSpeakCurrent() {
+    if (!S.settings.speakAuto || !Speech.ok) return;
+    const r = S.route;
+    let q = null;
+    if (r.name === 'practice' || r.name === 'rapid' || r.name === 'cards') {
+      const ses = S.session;
+      if (ses) q = S.byId[ses.ids[ses.pos]];
+    } else if (r.name === 'q') {
+      q = S.byId[Number(r.arg)];
+    }
+    if (!q) return;
+    const withAns = speakWithAnswer(q);
+    const key = 'q' + q.id + (withAns ? '-a' : '-q');
+    Speech.play(speakSegments(q, withAns), key);
+    refreshSpeakButtons();
+  }
+
   /* ================================================================ QUESTION CARD */
   function qHeader(q, extra) {
     const r = rec(q.id);
@@ -537,7 +705,7 @@
       <div class="progressline" style="margin-bottom:16px"><i style="width:${pct(ses.pos, ses.ids.length)}%"></i></div>
 
       <div class="card pad">
-        ${qHeader(q, `<button class="icon-btn" data-act="star" title="收藏 (S)">${svg('star')}</button>
+        ${qHeader(q, `${speakBtn(q)}<button class="icon-btn" data-act="star" title="收藏 (S)">${svg('star')}</button>
                       <button class="icon-btn" data-act="lang" title="切换语言 (T)">${svg('globe')}</button>`)}
         ${stemBlock(q)}
         <div class="opts">${opts}</div>
@@ -607,7 +775,7 @@
       </div>
       <div class="progressline" style="margin-bottom:16px"><i style="width:${pct(ses.pos, ses.ids.length)}%"></i></div>
       <div class="card pad">
-        ${qHeader(q, `<button class="icon-btn" data-act="star">${svg('star')}</button><button class="icon-btn" data-act="lang">${svg('globe')}</button>`)}
+        ${qHeader(q, `${speakBtn(q)}<button class="icon-btn" data-act="star">${svg('star')}</button><button class="icon-btn" data-act="lang">${svg('globe')}</button>`)}
         ${stemBlock(q)}
         ${q.options.length ? `<div class="opts">${q.options.map((o) => {
           const right = q.answer.indexOf(o.key) >= 0;
@@ -656,7 +824,7 @@
       <div class="progressline" style="margin-bottom:16px"><i style="width:${pct(ses.pos, ses.ids.length)}%"></i></div>
       <div class="fc-stage">
         <div class="fcard" id="fcard">
-          ${qHeader(q, `<button class="icon-btn" data-act="star">${svg('star')}</button>`)}
+          ${qHeader(q, `${speakBtn(q)}<button class="icon-btn" data-act="star">${svg('star')}</button>`)}
           ${stemBlock(q)}
           ${flipped ? `
             <div class="answerbox"><div class="lbl">正确答案</div><div class="val">${q.answer.join('') || '见解析'}</div>
@@ -752,7 +920,7 @@
       </div>
       <div class="progressline" style="margin-bottom:16px"><i style="width:${pct(answeredCount, ex.ids.length)}%"></i></div>
       <div class="card pad">
-        ${qHeader(q, `<span class="qnum">${ex.pos + 1}/${ex.ids.length}</span>`)}
+        ${qHeader(q, `${speakBtn(q)}<span class="qnum">${ex.pos + 1}/${ex.ids.length}</span>`)}
         ${stemBlock(q)}
         <div class="opts">${opts}</div>
       </div>
@@ -903,7 +1071,7 @@
     return `
       ${nav}
       <div class="card pad" style="margin-top:12px">
-        ${qHeader(q, `<button class="icon-btn" data-act="star">${svg('star')}</button>
+        ${qHeader(q, `${speakBtn(q)}<button class="icon-btn" data-act="star">${svg('star')}</button>
                       <button class="icon-btn" data-act="lang">${svg('globe')}</button>`)}
         ${stemBlock(q)}
         <div class="opts">${q.options.map((o) => {
@@ -1019,6 +1187,29 @@
           <div class="row"><span style="flex:1;font-size:14px">答对后自动下一题</span>
             <button class="btn sm ${S.settings.autoNext ? 'primary' : ''}" data-act="toggle-autonext">${S.settings.autoNext ? '已开启' : '已关闭'}</button></div>
         </div>
+      </div>
+
+      <div class="card pad" style="margin-top:14px">
+        <h2 style="margin-bottom:14px">🔊 语音朗读</h2>
+        <p class="sub" style="font-size:12.5px;margin-bottom:12px">每道题卡片右上角的喇叭按钮可朗读题目。中文题用中文语音，英文题用英文语音；考试进行中不会读出答案。</p>
+        <div class="stack">
+          <div class="row"><span style="flex:1;font-size:14px">朗读语速</span>
+            <div class="seg" id="speakRate">
+              <button data-act="speak-rate" data-v="0.75" class="${S.settings.speakRate == 0.75 ? 'on' : ''}">慢</button>
+              <button data-act="speak-rate" data-v="1" class="${S.settings.speakRate == 1 ? 'on' : ''}">正常</button>
+              <button data-act="speak-rate" data-v="1.3" class="${S.settings.speakRate == 1.3 ? 'on' : ''}">快</button>
+            </div>
+          </div>
+          <div class="row"><span style="flex:1;font-size:14px">朗读内容</span>
+            <div class="seg" id="speakDetail">
+              <button data-act="speak-detail" data-v="brief" class="${(S.settings.speakDetail || 'brief') === 'brief' ? 'on' : ''}">题干+答案</button>
+              <button data-act="speak-detail" data-v="full" class="${S.settings.speakDetail === 'full' ? 'on' : ''}">含详细解析</button>
+            </div>
+          </div>
+          <div class="row"><span style="flex:1;font-size:14px">切题后自动朗读</span>
+            <button class="btn sm ${S.settings.speakAuto ? 'primary' : ''}" data-act="speak-auto">${S.settings.speakAuto ? '已开启' : '已关闭'}</button></div>
+        </div>
+        <p class="sub" style="font-size:11.5px;margin-top:12px;line-height:1.6">语音由设备自带引擎生成，无需联网。若你的设备没有中文语音包，中文题可能无法朗读，可在系统设置里安装语音包或改用英文朗读。</p>
       </div>
 
       <div class="card pad" style="margin-top:14px">
@@ -1141,16 +1332,20 @@
   function nextQ() {
     const ses = activeSession();
     if (!ses) return;
+    Speech.stop(true);
     ses.pos++;
     save(true);
     render();
+    autoSpeakCurrent();
   }
   function prevQ() {
     const ses = activeSession();
     if (!ses || ses.pos === 0) return;
+    Speech.stop(true);
     ses.pos--;
     save(true);
     render();
+    autoSpeakCurrent();
   }
 
   function toggleStar() {
@@ -1220,6 +1415,20 @@
     const a = act.dataset.act;
 
     switch (a) {
+      case 'speak': {
+        const q = S.byId[Number(act.dataset.qid)];
+        if (!q) break;
+        const withAns = act.dataset.withans === '1';
+        const key = act.dataset.skey || ('q' + q.id);
+        Speech.markAuto(null);
+        Speech.play(speakSegments(q, withAns), key);
+        refreshSpeakButtons();
+        break;
+      }
+      case 'speak-stop': Speech.stop(true); refreshSpeakButtons(); break;
+      case 'speak-rate': S.settings.speakRate = Number(act.dataset.v) || 1; save(true); render(); break;
+      case 'speak-detail': S.settings.speakDetail = act.dataset.v; save(true); render(); break;
+      case 'speak-auto': S.settings.speakAuto = !S.settings.speakAuto; save(true); render(); break;
       case 'lang': cycleLang(); break;
       case 'star': toggleStar(); break;
       case 'submit': submitPractice(); break;
@@ -1431,9 +1640,11 @@
 
   /* ================================================================ router loop */
   function onRoute() {
+    Speech.stop(true);
     S.route = parseHash();
     renderShell();
     if (S.route.name === 'exam') startTimer();
+    autoSpeakCurrent();
   }
 
   window.addEventListener('hashchange', onRoute);
