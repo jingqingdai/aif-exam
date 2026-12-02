@@ -442,6 +442,7 @@
     let key = null;        // 当前正在朗读的题目标识
     let gen = 0;           // 代次令牌，避免 cancel() 的异步 onend 串台
     let onState = null;
+    let onComplete = null; // 整题自然读完回调（自动连播用）
     let autoKey = null;    // 自动朗读去重
 
     const voices = () => { try { return synth ? (synth.getVoices() || []) : []; } catch (e) { return []; } };
@@ -472,7 +473,13 @@
 
     function step(myGen) {
       if (myGen !== gen) return;
-      if (!ok || i >= segs.length) { key = null; notify(); return; }
+      if (!ok || i >= segs.length) {
+        const doneKey = key;
+        key = null;
+        notify();
+        if (onComplete && doneKey) onComplete(doneKey); // 整题自然读完 → 自动连播下一题
+        return;
+      }
       const s = segs[i++];
       let u;
       try { u = new SpeechSynthesisUtterance(s.text); } catch (e) { key = null; notify(); return; }
@@ -509,6 +516,7 @@
     return {
       ok, isActive, play, stop,
       setOnState(fn) { onState = fn; },
+      setOnComplete(fn) { onComplete = fn; },
       markAuto(k) { autoKey = k; },
       getAutoKey() { return autoKey; },
     };
@@ -595,6 +603,65 @@
     const key = 'q' + q.id + (withAns ? '-a' : '-q');
     Speech.play(speakSegments(q, withAns), key);
     refreshSpeakButtons();
+  }
+
+  /* ------------------------------------------------------------ 自动连播（听书模式） */
+  // 关闭再点会停止；只读不答，不改作答/成绩数据。手动切题、离开页面或到最后一题自动停止。
+  let carousel = false;
+
+  function carouselBtn() {
+    return `<button class="btn sm ${carousel ? 'primary' : ''}" data-act="carousel-toggle" title="连续朗读题目，像听书一样闭眼听">${carousel ? svg('x') + ' 停止连播' : svg('rapid') + ' 连播听书'}</button>`;
+  }
+
+  // 朗读当前题：听书模式恒读「题干+选项+答案+记忆点」，不是只看已揭晓状态。
+  function speakCurrentForCarousel() {
+    const ses = S.session;
+    if (!ses || S.route.name !== 'practice') return false;
+    const q = S.byId[ses.ids[ses.pos]];
+    if (!q) return false;
+    Speech.markAuto(null);
+    Speech.play(speakSegments(q, true), 'car-' + q.id);
+    refreshSpeakButtons();
+    return true;
+  }
+
+  function stopCarousel() {
+    if (!carousel) return;
+    carousel = false;
+    Speech.setOnComplete(null);
+    Speech.stop(true);
+    // 只刷新按钮外观，不整页 render（避免打断 nextQ / onRoute / speak 等调用方）
+    const el = document.querySelector('[data-act="carousel-toggle"]');
+    if (el) {
+      el.className = 'btn sm';
+      el.title = '连续朗读题目，像听书一样闭眼听';
+      el.innerHTML = svg('rapid') + ' 连播听书';
+    }
+  }
+
+  function startCarousel() {
+    if (!Speech.ok) { toast('这个浏览器不支持语音朗读'); return; }
+    carousel = true;
+    Speech.setOnComplete(() => {
+      if (!carousel) return;
+      // 稍等片刻再切下一题，避开 onend 回调里 cancel 的竞态
+      setTimeout(() => {
+        if (!carousel || S.route.name !== 'practice') return;
+        const ses = S.session;
+        if (!ses) { stopCarousel(); return; }
+        if (ses.pos + 1 >= ses.ids.length) { // 最后一题读完 → 收尾
+          stopCarousel();
+          toast('已连播到最后一题');
+          return;
+        }
+        ses.pos++;
+        save(true);
+        render();
+        speakCurrentForCarousel();
+      }, 120);
+    });
+    render(); // 刷新按钮为「停止连播」
+    if (!speakCurrentForCarousel()) { carousel = false; Speech.setOnComplete(null); }
   }
 
   /* ================================================================ QUESTION CARD */
@@ -700,7 +767,8 @@
       <div class="row" style="margin-bottom:14px">
         <span class="eyebrow">刷题练习</span>
         <span class="spacer"></span>
-        <span class="sub" style="font-size:12.5px">${ses.pos + 1} / ${ses.ids.length}</span>
+        ${carouselBtn()}
+        <span class="sub" style="font-size:12.5px;margin-left:10px">${ses.pos + 1} / ${ses.ids.length}</span>
       </div>
       <div class="progressline" style="margin-bottom:16px"><i style="width:${pct(ses.pos, ses.ids.length)}%"></i></div>
 
@@ -1330,6 +1398,7 @@
     return S.session;
   }
   function nextQ() {
+    stopCarousel(); // 手动切题 → 退出连播
     const ses = activeSession();
     if (!ses) return;
     Speech.stop(true);
@@ -1339,6 +1408,7 @@
     autoSpeakCurrent();
   }
   function prevQ() {
+    stopCarousel(); // 手动切题 → 退出连播
     const ses = activeSession();
     if (!ses || ses.pos === 0) return;
     Speech.stop(true);
@@ -1415,7 +1485,12 @@
     const a = act.dataset.act;
 
     switch (a) {
+      case 'carousel-toggle': {
+        if (carousel) stopCarousel(); else startCarousel();
+        break;
+      }
       case 'speak': {
+        stopCarousel(); // 手动单题朗读 → 退出连播
         const q = S.byId[Number(act.dataset.qid)];
         if (!q) break;
         const withAns = act.dataset.withans === '1';
@@ -1640,6 +1715,7 @@
 
   /* ================================================================ router loop */
   function onRoute() {
+    stopCarousel(); // 切换页面 → 退出连播
     Speech.stop(true);
     S.route = parseHash();
     renderShell();
