@@ -371,8 +371,8 @@
       <div class="hero">
         <div class="row" style="align-items:flex-start">
           <div style="flex:1;min-width:0">
-            <h1>距离 12 月中旬还有 ${daysLeft()} 天</h1>
-            <p class="sub">334 道题，每天 12 题，考前刚好过完 3 轮。</p>
+            <h1>距离 12 月 26 日考试还有 ${daysLeft()} 天</h1>
+            <p class="sub">334 道题，每天 20 题，17 天刚好过完一轮。</p>
           </div>
           <svg class="ring" viewBox="0 0 84 84" style="width:72px;height:72px">
             <circle class="bg" cx="42" cy="42" r="${R}"/>
@@ -397,10 +397,10 @@
 
         <div class="card pad">
           <div class="row" style="margin-bottom:12px"><h2>今日进度</h2><span class="spacer"></span>
-            <span class="tag ${today.n >= 12 ? 'ok' : 'brand'}">${today.n} / 12 题</span></div>
-          <div class="progressline"><i style="width:${Math.min(100, (today.n / 12) * 100)}%"></i></div>
+            <span class="tag ${today.n >= 20 ? 'ok' : 'brand'}">${today.n} / 20 题</span></div>
+          <div class="progressline"><i style="width:${Math.min(100, (today.n / 20) * 100)}%"></i></div>
           <p class="sub" style="margin-top:9px;font-size:12.5px">
-            ${today.n >= 12 ? '今天的任务完成了，再刷几题可以提前冲刺 🎉' : `还差 ${12 - today.n} 题完成今日目标，大约 ${Math.ceil((12 - today.n) * 1.5)} 分钟。`}
+            ${today.n >= 20 ? '今天的任务完成了，再刷几题可以提前冲刺 🎉' : `还差 ${20 - today.n} 题完成今日目标，大约 ${Math.ceil((20 - today.n) * 1.5)} 分钟。`}
           </p>
         </div>
 
@@ -426,7 +426,7 @@
 
   function daysLeft() {
     const now = new Date();
-    const target = new Date(now.getFullYear(), 11, 15); // Dec 15
+    const target = new Date(now.getFullYear(), 11, 26); // Dec 26
     if (target < now) target.setFullYear(target.getFullYear() + 1);
     return Math.max(0, Math.ceil((target - now) / 86400000));
   }
