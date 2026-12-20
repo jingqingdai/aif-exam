@@ -137,6 +137,56 @@
     return q.tip.zh || q.tip.en || '';
   }
 
+  /* ---------------------------------------------------------------- hotspot (drag/matching) */
+  let hsSel = null; // {qid, cid} 当前“拿着”的选项（点选后点格子放入）
+  function hsDecode(arr) {
+    const m = {};
+    (arr || []).forEach((s) => {
+      const i = String(s).indexOf('=');
+      if (i > 0) m[s.slice(0, i)] = s.slice(i + 1);
+    });
+    return m;
+  }
+  function hsEncode(m) { return Object.keys(m).map((s) => `${s}=${m[s]}`); }
+  function hsSlots(q) { return (q.hotspot && q.hotspot.slots) || []; }
+  function hsSlotText(q, s) {
+    const t = lang() === 'en' ? (s.en || s.zh) : (s.zh || s.en);
+    if (t) return t;
+    // 题目里没有标签的下拉（如 q328 中间两个），用位置兜底，不编造题面文字
+    const i = (q.hotspot.slots || []).indexOf(s) + 1;
+    return lang() === 'en' ? 'Dropdown ' + i : '下拉 ' + i;
+  }
+  function hsChoiceText(q, cid) {
+    const hs = q.hotspot;
+    if (!hs || !cid) return '';
+    const c = (hs.choices || []).find((x) => x.id === cid);
+    if (!c) return '';
+    return lang() === 'en' ? (c.en || c.zh) : (c.zh || c.en);
+  }
+  // 中英模式下的英文对照（与 optAlt 同规则：只在 both 且有中文时给英文）
+  function hsSlotAlt(q, s) { return lang() === 'both' && s.zh ? s.en : ''; }
+  function hsChoiceAlt(q, cid) {
+    const hs = q.hotspot;
+    if (!hs || !cid) return '';
+    const c = (hs.choices || []).find((x) => x.id === cid);
+    return c && lang() === 'both' && c.zh ? c.en : '';
+  }
+  // 判分：每个槽位的放入项都与标准答案一致才算对
+  function hsGrade(q, arr) {
+    const hs = q.hotspot;
+    if (!hs || !hs.slots || !hs.slots.length) return false;
+    const m = hsDecode(arr);
+    const ans = hs.answer || {};
+    return hs.slots.every((s) => m[s.id] !== undefined && m[s.id] === ans[s.id]);
+  }
+  // 是否所有槽位都放好了
+  function hsComplete(q, arr) {
+    const hs = q.hotspot;
+    if (!hs || !hs.slots) return false;
+    const m = hsDecode(arr || []);
+    return hs.slots.every((s) => m[s.id] !== undefined);
+  }
+
   const shuffle = (a) => { const r = a.slice(); for (let i = r.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [r[i], r[j]] = [r[j], r[i]]; } return r; };
   const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
 
@@ -542,10 +592,16 @@
     });
 
     if (withAnswer) {
-      const ans = q.answer.join(L === 'en' ? ', ' : '、');
-      add((L === 'en' ? 'Correct answer: ' : '正确答案：') + (ans || (L === 'en' ? 'see explanation' : '见解析')), readZh ? 'zh-CN' : 'en-US');
-      if (q.options.length) {
-        q.options.filter((o) => q.answer.indexOf(o.key) >= 0).forEach((o) => add(optText(o), readZh ? 'zh-CN' : 'en-US'));
+      if (q.hotspot && hsSlots(q).length) {
+        const ansMap = q.hotspot.answer || {};
+        add(L === 'en' ? 'Correct matching: ' : '正确匹配：', readZh ? 'zh-CN' : 'en-US');
+        hsSlots(q).forEach((s) => add(`${hsSlotText(q, s)} → ${hsChoiceText(q, ansMap[s.id])}`, readZh ? 'zh-CN' : 'en-US'));
+      } else {
+        const ans = q.answer.join(L === 'en' ? ', ' : '、');
+        add((L === 'en' ? 'Correct answer: ' : '正确答案：') + (ans || (L === 'en' ? 'see explanation' : '见解析')), readZh ? 'zh-CN' : 'en-US');
+        if (q.options.length) {
+          q.options.filter((o) => q.answer.indexOf(o.key) >= 0).forEach((o) => add(optText(o), readZh ? 'zh-CN' : 'en-US'));
+        }
       }
       const tip = tipText(q);
       if (tip) add((L === 'en' ? 'Key point: ' : '记忆点：') + tip, readZh ? 'zh-CN' : 'en-US');
@@ -702,18 +758,77 @@
     </button>`;
   }
 
+  /* 拖拽题的正确匹配清单（反馈/速记/闪卡/详情页共用） */
+  function hsAnswerHtml(q) {
+    const hs = q.hotspot;
+    if (!hs || !hs.slots || !hs.slots.length) return '';
+    const ans = hs.answer || {};
+    return `<div class="hs-map">${hs.slots.map((s) => {
+      const v = ans[s.id] ? hsChoiceText(q, ans[s.id]) : '（不选）';
+      return `<div class="hs-map-row"><span class="k">${esc(hsSlotText(q, s))}</span><span class="a">→</span><span class="v">${esc(v)}</span></div>`;
+    }).join('')}</div>`;
+  }
+
+  /* 拖拽/下拉匹配题交互组件：槽位（放入区）+ 选项池（可点选、可拖拽） */
+  function hotspotHtml(q, m, revealed) {
+    const hs = q.hotspot;
+    const slots = hs.slots || [];
+    const choices = hs.choices || [];
+    const ans = hs.answer || {};
+    const usedIn = {};
+    slots.forEach((s) => { if (m[s.id]) usedIn[m[s.id]] = s.id; });
+    const sel = hsSel && hsSel.qid === q.id ? hsSel.cid : null;
+
+    const slotHtml = slots.map((s) => {
+      const cid = m[s.id];
+      const ok = revealed && cid === ans[s.id];
+      let cls = 'hs-slot' + (cid ? ' filled' : '') + (revealed ? (ok ? ' ok' : ' bad') : '');
+      const shown = hsChoiceText(q, cid);
+      const fix = revealed && !ok ? hsChoiceText(q, ans[s.id]) : '';
+      return `<div class="${cls}" data-hs-slot="${s.id}">
+        <span class="hs-slot-label">${esc(hsSlotText(q, s))}${hsSlotAlt(q, s) ? `<span class="en">${esc(hsSlotAlt(q, s))}</span>` : ''}</span>
+        <span class="hs-slot-val ${shown ? '' : 'empty'}">${shown ? esc(shown) : '点下方选项放入'}</span>
+        ${fix ? `<span class="hs-slot-fix">应为：${esc(fix)}</span>` : ''}
+        ${!revealed && cid ? `<button class="hs-x" data-hs-clear="${s.id}" aria-label="移除">×</button>` : ''}
+      </div>`;
+    }).join('');
+
+    const poolHtml = choices.map((c) => {
+      const used = usedIn[c.id];
+      let cls = 'hs-chip';
+      if (revealed) cls += ' done';
+      else if (sel === c.id) cls += ' sel';
+      else if (used && !hs.reuse) cls += ' used';
+      const txt = lang() === 'en' ? (c.en || c.zh) : (c.zh || c.en);
+      const alt = hsChoiceAlt(q, c.id);
+      return `<div class="${cls}" data-hs-choice="${c.id}" ${revealed ? '' : 'draggable="true"'}>${esc(txt)}${alt ? `<span class="en">${esc(alt)}</span>` : ''}</div>`;
+    }).join('');
+
+    return `<div class="hs">
+      <div class="hs-hint">${revealed ? '绿色 = 答对；红色 = 答错，已标出正确项' : '点下方选项 → 点格子放入（也可直接拖入）；点格子里的 × 可清空'}</div>
+      <div class="hs-slots">${slotHtml}</div>
+      <div class="hs-pool">${poolHtml}</div>
+    </div>`;
+  }
+
   function feedbackHtml(q, ok) {
     const tip = tipText(q);
     const expl = explText(q);
     const alt = explAlt(q);
-    const drag = !q.options.length;
+    const hs = !!(q.hotspot && q.hotspot.slots && q.hotspot.slots.length);
+    const drag = !hs && !q.options.length;
+    const head = hs ? (ok ? 'good' : 'bad') : drag ? 'good' : ok ? 'good' : 'bad';
+    const icon = hs ? (ok ? 'check' : 'x') : drag ? 'check' : ok ? 'check' : 'x';
+    const title = hs ? (ok ? '匹配全对' : '有匹配错了') : drag ? '对照解析记一下' : ok ? '回答正确' : '答错了';
+    const right = hs ? (ok ? '全部匹配正确' : '正确匹配见下') : drag ? '拖拽题·不计分' : '正确答案 ' + q.answer.join('');
     return `<div class="feedback">
-      <div class="fb-head ${drag ? 'good' : ok ? 'good' : 'bad'}">${svg(drag ? 'check' : ok ? 'check' : 'x')}
-        <span>${drag ? '对照解析记一下' : ok ? '回答正确' : '答错了'}</span>
+      <div class="fb-head ${head}">${svg(icon)}
+        <span>${title}</span>
         <span class="spacer"></span>
-        <span style="font-size:12px;font-weight:600;opacity:.85">${drag ? '拖拽题·不计分' : '正确答案 ' + q.answer.join('')}</span>
+        <span style="font-size:12px;font-weight:600;opacity:.85">${right}</span>
       </div>
       <div class="fb-body">
+        ${hs ? `<div class="answerbox"><div class="lbl">正确匹配</div>${hsAnswerHtml(q)}</div>` : ''}
         ${tip ? `<div class="tipbox"><span class="lbl">记忆点</span><span>${esc(tip)}</span></div>` : ''}
         ${expl ? `<details class="disc" ${ok || drag ? 'open' : 'open'}><summary>详细解析</summary><div class="expl">${esc(expl)}</div>${alt ? `<div class="expl" style="color:var(--muted);font-size:12.5px;margin-top:8px">${esc(alt)}</div>` : ''}</details>` : ''}
         ${q.keywords && q.keywords.length ? `<div class="row wrap" style="gap:6px">${q.keywords.map((k) => `<span class="tag">${esc(k)}</span>`).join('')}</div>` : ''}
@@ -754,14 +869,18 @@
     const st = { picked, revealed };
     const done = Object.keys(ses.results).length;
 
-    const opts = q.options.length
+    const opts = q.hotspot && hsSlots(q).length
+      ? hotspotHtml(q, hsDecode(picked), revealed)
+      : q.options.length
       ? q.options.map((o) => optionHtml(q, o, st)).join('')
       : `<div class="card pad" style="margin-top:14px;background:var(--warn-soft);border-color:color-mix(in srgb,var(--warn) 35%,var(--line))">
           <b style="font-size:13.5px">这是一道拖拽/下拉匹配题</b>
           <p class="sub" style="margin-top:6px;font-size:13px">原题需要在页面上把选项拖到对应位置。这里直接看下面的「记忆点」和「详细解析」记住匹配关系即可。</p>
         </div>`;
 
-    const canSubmit = q.options.length ? picked.length > 0 : true;
+    const canSubmit = q.hotspot && hsSlots(q).length
+      ? hsComplete(q, picked)
+      : q.options.length ? picked.length > 0 : true;
 
     return `
       <div class="row" style="margin-bottom:14px">
@@ -852,7 +971,7 @@
             ${right ? `<span style="color:var(--ok);flex:none">${svg('check')}</span>` : ''}
           </div>`;
         }).join('')}</div>` : ''}
-        <div class="answerbox" style="margin-top:14px"><div class="lbl">正确答案</div><div class="val">${q.answer.join('') || '见解析'}</div></div>
+        <div class="answerbox" style="margin-top:14px"><div class="lbl">正确答案</div><div class="val">${q.hotspot && hsSlots(q).length ? '匹配关系见下' : (q.answer.join('') || '见解析')}</div>${q.hotspot && hsSlots(q).length ? hsAnswerHtml(q) : ''}</div>
         ${tipText(q) ? `<div class="tipbox" style="margin-top:12px"><span class="lbl">记忆点</span><span>${esc(tipText(q))}</span></div>` : ''}
         <details class="disc" style="margin-top:12px"><summary>展开完整解析</summary><div class="expl">${esc(explText(q))}</div></details>
       </div>
@@ -895,7 +1014,8 @@
           ${qHeader(q, `${speakBtn(q)}<button class="icon-btn" data-act="star">${svg('star')}</button>`)}
           ${stemBlock(q)}
           ${flipped ? `
-            <div class="answerbox"><div class="lbl">正确答案</div><div class="val">${q.answer.join('') || '见解析'}</div>
+            <div class="answerbox"><div class="lbl">正确答案</div><div class="val">${q.hotspot && hsSlots(q).length ? '匹配关系见下' : (q.answer.join('') || '见解析')}</div>
+              ${q.hotspot && hsSlots(q).length ? hsAnswerHtml(q) : ''}
               ${q.options.length ? `<div style="margin-top:8px;font-size:13.5px;color:var(--text-2)">${q.answer.map((k) => { const o = q.options.find((x) => x.key === k); return o ? esc(optText(o)) : ''; }).filter(Boolean).join('<br>')}</div>` : ''}
             </div>
             ${tipText(q) ? `<div class="tipbox" style="margin-top:12px"><span class="lbl">记忆点</span><span>${esc(tipText(q))}</span></div>` : ''}
@@ -958,8 +1078,8 @@
 
   function startExam(count, mins, scope) {
     let ids = buildQueue(scope === 'all' ? 'all' : scope === 'wrong' ? 'wrong' : 'unseen', { shuffle: true });
-    // drag/drop questions have no clickable options, keep them out of the timed exam
-    ids = ids.filter((id) => S.byId[id].options.length > 0);
+    // only answerable questions: has options, or hotspot with structured drag data
+    ids = ids.filter((id) => { const q = S.byId[id]; return q.options.length > 0 || hsSlots(q).length > 0; });
     if (!ids.length) { toast('这个范围里没有可作答的题目'); return; }
     ids = shuffle(ids).slice(0, Math.min(count, ids.length));
     S.exam = { ids, pos: 0, answers: {}, startedAt: Date.now(), endsAt: Date.now() + mins * 60000, mins, finished: false };
@@ -971,15 +1091,22 @@
     const ex = S.exam;
     const q = S.byId[ex.ids[ex.pos]];
     const picked = ex.answers[q.id] || [];
-    const opts = q.options.length ? q.options.map((o) => {
+    const opts = q.hotspot && hsSlots(q).length
+      ? hotspotHtml(q, hsDecode(picked), false)
+      : q.options.length ? q.options.map((o) => {
       const sel = picked.indexOf(o.key) >= 0;
       return `<button class="opt ${sel ? 'sel' : ''}" data-pick="${o.key}">
         <span class="key">${o.key}</span>
         <span class="txt">${esc(optText(o))}${optAlt(o) ? `<span class="en">${esc(optAlt(o))}</span>` : ''}</span>
       </button>`;
-    }).join('') : `<p class="sub">这是一道拖拽题，模拟考试中直接跳过，交卷后看解析。</p>`;
+    }).join('') : `<p class="sub">这是一道拖拽题，没有可作答的数据，交卷后看解析。</p>`;
 
-    const answeredCount = Object.keys(ex.answers).filter((k) => (ex.answers[k] || []).length).length;
+    const answeredCount = Object.keys(ex.answers).filter((k) => {
+      const a = ex.answers[k] || [];
+      if (!a.length) return false;
+      const qk = S.byId[k];
+      return !(qk && qk.hotspot) || hsComplete(qk, a);
+    }).length;
     return `
       <div class="row" style="margin-bottom:12px">
         <span class="eyebrow">模拟考试</span>
@@ -1012,7 +1139,12 @@
     let ok = 0, wrong = [], skipped = 0;
     for (const id of ex.ids) {
       const q = S.byId[id];
-      // drag/drop questions cannot be answered by clicking - exclude them from scoring
+      // hotspot (drag/match) questions: grade slot -> choice assignments
+      if (q.hotspot && hsSlots(q).length) {
+        if (hsGrade(q, ex.answers[id] || [])) ok++; else wrong.push(id);
+        continue;
+      }
+      // drag/drop questions without structured data cannot be answered - exclude from scoring
       if (!q.options.length) { skipped++; continue; }
       const a = (ex.answers[id] || []).slice().sort().join('');
       const b = q.answer.slice().sort().join('');
@@ -1053,8 +1185,11 @@
     if (f.q) {
       const needle = f.q.toLowerCase();
       list = list.filter((q) => {
+        const hs = q.hotspot && q.hotspot.slots
+          ? (q.hotspot.slots.map((s) => s.en + ' ' + s.zh).join(' ') + ' ' + (q.hotspot.choices || []).map((c) => c.en + ' ' + c.zh).join(' '))
+          : '';
         const hay = [String(q.id), q.stem.en, q.stem.zh, q.explanation.en, q.explanation.zh, (q.keywords || []).join(' '),
-          q.options.map((o) => o.en + ' ' + o.zh).join(' ')].join(' ').toLowerCase();
+          q.options.map((o) => o.en + ' ' + o.zh).join(' '), hs].join(' ').toLowerCase();
         return hay.indexOf(needle) >= 0;
       });
     }
@@ -1150,7 +1285,9 @@
             ${right ? `<span style="color:var(--ok);flex:none">${svg('check')}</span>` : ''}
           </div>`;
         }).join('')}</div>
-        ${q.type === 'hotspot' ? `<div class="card pad" style="margin-top:12px;background:var(--warn-soft)"><b style="font-size:13px">拖拽匹配题</b><p class="sub" style="font-size:12.5px;margin-top:4px">原题需要拖拽/下拉匹配，直接看解析记住对应关系。</p></div>` : ''}
+        ${q.type === 'hotspot' ? (hsSlots(q).length
+          ? `<div class="card pad" style="margin-top:12px"><b style="font-size:13px">拖拽匹配 · 正确对应</b><div style="margin-top:8px">${hsAnswerHtml(q)}</div><p class="sub" style="font-size:12.5px;margin-top:8px">去「刷题练习」可以亲手拖一遍。</p></div>`
+          : `<div class="card pad" style="margin-top:12px;background:var(--warn-soft)"><b style="font-size:13px">拖拽匹配题</b><p class="sub" style="font-size:12.5px;margin-top:4px">原题需要拖拽/下拉匹配，直接看解析记住对应关系。</p></div>`) : ''}
         ${tipText(q) ? `<div class="tipbox" style="margin-top:14px"><span class="lbl">记忆点</span><span>${esc(tipText(q))}</span></div>` : ''}
         <details class="disc" open style="margin-top:12px"><summary>完整解析</summary><div class="expl">${esc(explText(q))}</div></details>
         ${q.keywords && q.keywords.length ? `<div class="row wrap" style="gap:6px;margin-top:12px">${q.keywords.map((k) => `<span class="tag">${esc(k)}</span>`).join('')}</div>` : ''}
@@ -1314,6 +1451,10 @@
   /* ================================================================ actions */
   function markAnswer(q, picked) {
     const correct = q.answer.length === picked.length && q.answer.every((k) => picked.indexOf(k) >= 0);
+    return recordResult(q, correct);
+  }
+  // 把一次作答结果写入复习档案（拖拽题判分后也走这里）
+  function recordResult(q, correct) {
     const r = ensure(q.id);
     r.last = Date.now();
     if (correct) {
@@ -1378,7 +1519,18 @@
     const ses = S.session;
     const q = S.byId[ses.ids[ses.pos]];
     const picked = ses.picked[q.id] || [];
-    // drag/drop questions have no clickable options: reveal the answer without scoring
+    // hotspot (drag/match) questions: grade every slot -> choice assignment
+    if (q.hotspot && hsSlots(q).length) {
+      if (!hsComplete(q, picked)) return;
+      ses.revealed[q.id] = true;
+      ses.results[q.id] = recordResult(q, hsGrade(q, picked));
+      hsSel = null;
+      save(true);
+      render();
+      if (S.settings.autoNext && ses.results[q.id]) setTimeout(() => { if (S.route.name === 'practice') nextQ(); }, 900);
+      return;
+    }
+    // drag/drop questions without structured data: reveal the answer without scoring
     if (!q.options.length) {
       ses.revealed[q.id] = true;
       save(true);
@@ -1439,6 +1591,62 @@
     renderShell();
   }
 
+  /* ---------------------------------------------------------- hotspot 交互 */
+  // 当前拖拽题上下文（练习/考试），返回读写当前作答的接口
+  function hsCtx() {
+    const r = S.route;
+    if (r.name === 'practice' && S.session) {
+      const ses = S.session;
+      const q = S.byId[ses.ids[ses.pos]];
+      if (!q || !q.hotspot || !hsSlots(q).length) return null;
+      return { q, arr: ses.picked[q.id] || [], revealed: !!ses.revealed[q.id],
+        set(a) { ses.picked[q.id] = a; } };
+    }
+    if (r.name === 'exam' && S.exam && !S.exam.finished) {
+      const ex = S.exam;
+      const q = S.byId[ex.ids[ex.pos]];
+      if (!q || !q.hotspot || !hsSlots(q).length) return null;
+      return { q, arr: ex.answers[q.id] || [], revealed: false,
+        set(a) { ex.answers[q.id] = a; } };
+    }
+    return null;
+  }
+  // 把选项 cid 放入槽位（reuse=false 时会先从原槽位挪走）
+  function hsAssign(slotId, cid) {
+    const c = hsCtx(); if (!c || c.revealed || !cid) return;
+    const m = hsDecode(c.arr);
+    if (!c.q.hotspot.reuse) {
+      Object.keys(m).forEach((s) => { if (m[s] === cid && s !== slotId) delete m[s]; });
+    }
+    m[slotId] = cid;
+    c.set(hsEncode(m));
+    hsSel = null;
+    save(true);
+    render();
+  }
+  function hsClearSlot(slotId) {
+    const c = hsCtx(); if (!c || c.revealed) return;
+    const m = hsDecode(c.arr);
+    if (!m[slotId]) return;
+    delete m[slotId];
+    c.set(hsEncode(m));
+    save(true);
+    render();
+  }
+  // 点选项：选中/取消选中（“拿着”它去点格子）
+  function hsPickChoice(cid) {
+    const c = hsCtx(); if (!c || c.revealed) return;
+    hsSel = (hsSel && hsSel.qid === c.q.id && hsSel.cid === cid) ? null : { qid: c.q.id, cid };
+    render();
+  }
+  // 点格子：拿着选项则放入；没拿选项且格子已填则清空
+  function hsTapSlot(slotId) {
+    const c = hsCtx(); if (!c || c.revealed) return;
+    if (hsSel && hsSel.qid === c.q.id) { hsAssign(slotId, hsSel.cid); return; }
+    const m = hsDecode(c.arr);
+    if (m[slotId]) hsClearSlot(slotId);
+  }
+
   /* ================================================================ events */
   document.addEventListener('click', (e) => {
     const goEl = e.target.closest('[data-go]');
@@ -1446,6 +1654,13 @@
 
     const pick = e.target.closest('[data-pick]');
     if (pick && !pick.disabled) { pickOption(pick.dataset.pick); return; }
+
+    const hsClear = e.target.closest('[data-hs-clear]');
+    if (hsClear) { hsClearSlot(hsClear.dataset.hsClear); return; }
+    const hsChip = e.target.closest('[data-hs-choice]');
+    if (hsChip) { hsPickChoice(hsChip.dataset.hsChoice); return; }
+    const hsSl = e.target.closest('[data-hs-slot]');
+    if (hsSl) { hsTapSlot(hsSl.dataset.hsSlot); return; }
 
     const qEl = e.target.closest('[data-q]');
     if (qEl) { go('/q/' + qEl.dataset.q); return; }
@@ -1553,12 +1768,21 @@
       }
       case 'exam-submit': {
         const ex = S.exam;
-        const unanswered = ex.ids.filter((id) => !(ex.answers[id] || []).length).length;
+        const unanswered = ex.ids.filter((id) => {
+          const a = ex.answers[id] || [];
+          if (!a.length) return true;
+          const q = S.byId[id];
+          return !!(q && q.hotspot && hsSlots(q).length) && !hsComplete(q, a);
+        }).length;
         const finish = () => {
           for (const id of ex.ids) {
             const q = S.byId[id];
             const picked = ex.answers[id] || [];
             if (!picked.length) continue;
+            if (q.hotspot && hsSlots(q).length) {
+              recordResult(q, hsGrade(q, picked));
+              continue;
+            }
             markAnswer(q, picked);
           }
           ex.finished = true; ex.finishedAt = Date.now();
@@ -1574,8 +1798,10 @@
       case 'exam-redo-wrong': {
         const ex = S.exam;
         const wrongIds = ex.ids.filter((id) => {
+          const q = S.byId[id];
+          if (q.hotspot && hsSlots(q).length) return !hsGrade(q, ex.answers[id] || []);
           const a = (ex.answers[id] || []).slice().sort().join('');
-          const b = S.byId[id].answer.slice().sort().join('');
+          const b = q.answer.slice().sort().join('');
           return a !== b;
         });
         S.session = { mode: 'practice', kind: 'custom', ids: wrongIds, pos: 0, picked: {}, revealed: {}, results: {}, startedAt: Date.now() };
@@ -1599,6 +1825,36 @@
       }
       default: break;
     }
+  });
+
+  // 拖拽放入（桌面端 HTML5 拖放；手机端用点选交互）
+  document.addEventListener('dragstart', (e) => {
+    const chip = e.target.closest && e.target.closest('[data-hs-choice]');
+    if (!chip) return;
+    const c = hsCtx(); if (!c || c.revealed) return;
+    if (e.dataTransfer) {
+      e.dataTransfer.setData('text/plain', chip.dataset.hsChoice);
+      e.dataTransfer.effectAllowed = 'move';
+    }
+  });
+  document.addEventListener('dragover', (e) => {
+    const sl = e.target.closest && e.target.closest('[data-hs-slot]');
+    if (!sl) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    sl.classList.add('dragover');
+  });
+  document.addEventListener('dragleave', (e) => {
+    const sl = e.target.closest && e.target.closest('[data-hs-slot]');
+    if (sl) sl.classList.remove('dragover');
+  });
+  document.addEventListener('drop', (e) => {
+    const sl = e.target.closest && e.target.closest('[data-hs-slot]');
+    if (!sl) return;
+    e.preventDefault();
+    sl.classList.remove('dragover');
+    const cid = e.dataTransfer ? e.dataTransfer.getData('text/plain') : '';
+    if (cid) hsAssign(sl.dataset.hsSlot, cid);
   });
 
   document.addEventListener('input', (e) => {
