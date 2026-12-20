@@ -30,6 +30,7 @@
     arrowUp: '<path d="M12 19V5M5 12l7-7 7 7"/>',
     volume: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
     volumeX: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 5 6M21 9l-5 6"/>',
+    bulb: '<path d="M9.5 18h5"/><path d="M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.6.5 1.1 1.2 1.1 2.1V17h5v-1.1c0-.9.5-1.6 1.1-2.1A6 6 0 0 0 12 3z"/>',
   };
   const svg = (k, cls) =>
     `<svg class="${cls || ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${I[k] || ''}</svg>`;
@@ -280,6 +281,7 @@
     { key: 'star', label: '收藏夹', icon: 'star' },
     { grp: '数据' },
     { key: 'stats', label: '学习统计', icon: 'stats' },
+    { key: 'knowledge', label: '知识点总结', icon: 'bulb' },
     { key: 'settings', label: '设置', icon: 'settings' },
   ];
 
@@ -376,6 +378,7 @@
       case 'wrong': html = viewList('wrong'); break;
       case 'star': html = viewList('star'); break;
       case 'stats': html = viewStats(); break;
+      case 'knowledge': html = viewKnowledge(); break;
       case 'settings': html = viewSettings(); break;
       case 'q': html = viewDetail(Number(r.arg)); break;
       default: html = viewHome();
@@ -405,6 +408,7 @@
       { go: '/rapid', icon: 'rapid', t: '速记模式', d: '题目+答案同屏，快速过一遍' },
       { go: '/cards', icon: 'cards', t: '闪卡复习', d: '翻卡自评，按遗忘曲线安排复习' },
       { go: '/exam', icon: 'exam', t: '模拟考试', d: '计时整套，交卷后看错题' },
+      { go: '/knowledge', icon: 'bulb', t: '知识点总结', d: '按模块梳理考点与易错点' },
     ].map((m) => `<button class="mode" data-go="${m.go}">
         <span class="ico">${svg(m.icon)}</span>
         <span><b>${m.t}</b><p>${m.d}</p></span>
@@ -1338,6 +1342,43 @@
       </div>
 
       <div class="card pad" style="margin-top:14px">
+        <h2 style="margin-bottom:12px">题型分类（共 ${st.total} 题）</h2>
+        <div class="bars">${(function () {
+          const defs = [
+            { t: 'single', label: '单选题', desc: '四选一，选最佳答案', color: 'var(--brand)' },
+            { t: 'multi', label: '多选题', desc: '至少两个正确选项', color: 'var(--warn)' },
+            { t: 'hotspot', label: '拖拽匹配题', desc: '点选/拖放，选项可复用', color: 'var(--ok)' },
+          ];
+          const rows = defs.map((d) => {
+            const qs = S.qs.filter((q) => q.type === d.t);
+            const seen = qs.filter((q) => { const r = S.prog[q.id]; return r && r.c + r.w > 0; }).length;
+            const share = st.total ? (qs.length / st.total) * 100 : 0;
+            return `<div class="bar-row" style="grid-template-columns:118px 1fr 128px" title="${esc(d.desc)}">
+              <span class="name">${d.label}</span>
+              <span class="bar"><i style="width:${share.toFixed(1)}%;background:${d.color}"></i></span>
+              <span class="val">${qs.length} 题 · ${share.toFixed(1)}%</span>
+            </div>
+            <div class="bar-row" style="grid-template-columns:118px 1fr 128px;margin-top:-6px">
+              <span class="name" style="font-size:11.5px;color:var(--muted);font-weight:500">${esc(d.desc)}</span>
+              <span></span>
+              <span class="val" style="font-size:11.5px;color:var(--muted)">已练 ${seen}/${qs.length}</span>
+            </div>`;
+          });
+          const known = defs.reduce((a, d) => a + S.qs.filter((q) => q.type === d.t).length, 0);
+          if (st.total - known > 0) {
+            const rest = st.total - known;
+            rows.push(`<div class="bar-row" style="grid-template-columns:118px 1fr 128px">
+              <span class="name">其他</span>
+              <span class="bar"><i style="width:${((rest / st.total) * 100).toFixed(1)}%;background:var(--muted)"></i></span>
+              <span class="val">${rest} 题 · ${((rest / st.total) * 100).toFixed(1)}%</span>
+            </div>`);
+          }
+          return rows.join('');
+        })()}</div>
+        <p class="sub" style="margin-top:10px;font-size:12px">按题库 type 字段统计；拖拽匹配题在模拟考试中同样计分。</p>
+      </div>
+
+      <div class="card pad" style="margin-top:14px">
         <h2 style="margin-bottom:12px">最近 30 天</h2>
         <div class="heat">${days.map((x) => `<i data-l="${lvl(x.n)}" title="${x.k}：${x.n} 题"></i>`).join('')}</div>
         <p class="sub" style="margin-top:10px;font-size:12px">今天 ${(S.daily[todayKey()] || {}).n || 0} 题 · 30 天共 ${days.reduce((a, b) => a + b.n, 0)} 题</p>
@@ -1357,6 +1398,70 @@
             <span class="val">${t.seen}/${t.total}</span>
           </div>`).join('')}</div>
       </div>`;
+  }
+
+  /* ================================================================ KNOWLEDGE */
+  // 知识点总结：数据来自 data/knowledge.js（window.AIF_KNOWLEDGE），由
+  // scripts/build_knowledge.py 从 output/knowledge_src/*.json 汇总生成。
+  function viewKnowledge() {
+    const K = window.AIF_KNOWLEDGE || [];
+    if (!K.length) {
+      return emptyState('知识点数据未加载', '重新构建题库后会包含 334 题的知识点总结。',
+        '<button class="btn ghost" data-go="/stats">回学习统计</button>');
+    }
+    const isEn = lang() === 'en';
+    const isBoth = lang() === 'both';
+    // 双语辅助：en 模式取英文；both 模式主文中文 + 英文副行；字段为空时回退另一语言
+    const main = (zh, en) => (isEn ? (en || zh) : zh);
+    const alt = (zh, en) => (isBoth && en && en !== zh ? en : '');
+    const topicCount = {};
+    S.qs.forEach((q) => { topicCount[q.topic] = (topicCount[q.topic] || 0) + 1; });
+
+    const blocks = K.map((k) => {
+      const title = main(k.titleZh, k.titleEn);
+      const titleAlt = alt(k.titleZh, k.titleEn);
+      const ov = main(k.overviewZh, k.overviewEn);
+      const ovAlt = alt(k.overviewZh, k.overviewEn);
+      const kps = (k.keyPoints || []).map((kp, i) => {
+        const c = main(kp.conceptZh, kp.conceptEn);
+        const cAlt = alt(kp.conceptZh, kp.conceptEn);
+        const d = main(kp.detailZh, kp.detailEn);
+        const dAlt = alt(kp.detailZh, kp.detailEn);
+        const qids = (kp.qids || []).map((id) => `<button class="kn-q" data-go="/q/${id}" title="打开第 ${id} 题">${id}</button>`).join('');
+        return `<li><div class="kn-kp">
+          <b>${i + 1}. ${esc(c)}</b>${cAlt ? `<span class="kn-alt">${esc(cAlt)}</span>` : ''}
+          <p>${esc(d)}</p>${dAlt ? `<span class="kn-alt">${esc(dAlt)}</span>` : ''}
+          ${qids ? `<div class="kn-qs">${qids}</div>` : ''}
+        </div></li>`;
+      }).join('');
+      const pits = (k.pitfalls || []).map((pf) => {
+        const p = main(pf.zh, pf.en);
+        const pAlt = alt(pf.zh, pf.en);
+        return `<li>${esc(p)}${pAlt ? `<span class="kn-alt">${esc(pAlt)}</span>` : ''}</li>`;
+      }).join('');
+      const cnt = topicCount[k.topic] || 0;
+      return `<div class="card pad kn-topic">
+        <div class="row" style="align-items:baseline;gap:8px">
+          <h2>${esc(title)}</h2>${titleAlt ? `<span class="kn-alt" style="display:inline;margin:0">${esc(titleAlt)}</span>` : ''}
+          <span class="spacer"></span>
+          <span class="tag brand">${cnt} 题</span>
+        </div>
+        <p class="kn-ov">${esc(ov)}${ovAlt ? `<span class="kn-alt">${esc(ovAlt)}</span>` : ''}</p>
+        <ol class="kn-list">${kps}</ol>
+        ${pits ? `<div class="kn-pit"><h3>⚠️ 易错警示</h3><ul>${pits}</ul></div>` : ''}
+        <div class="row" style="margin-top:12px">
+          <button class="btn ghost sm" data-go="/practice?kind=topic&topic=${encodeURIComponent(k.topic)}">练习本模块</button>
+          <span class="sub" style="font-size:12px">共 ${k.keyPoints.length} 个考点${k.pitfalls.length ? ` · ${k.pitfalls.length} 个易错点` : ''}</span>
+        </div>
+      </div>`;
+    }).join('');
+
+    const totalKp = K.reduce((a, k) => a + (k.keyPoints || []).length, 0);
+    const totalPit = K.reduce((a, k) => a + (k.pitfalls || []).length, 0);
+    return `
+      <h1>知识点总结</h1>
+      <p class="sub">${K.length} 个模块 · ${totalKp} 个考点 · ${totalPit} 个易错点，按题号可跳转原题。</p>
+      ${blocks}`;
   }
 
   /* ================================================================ SETTINGS */
