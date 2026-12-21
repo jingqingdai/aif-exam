@@ -392,6 +392,10 @@
   function viewHome() {
     const st = stats();
     const today = S.daily[todayKey()] || { n: 0, c: 0 };
+    // 动态目标：剩余未练题数 ÷ 距考试剩余天数（向上取整）
+    const left = Math.max(0, st.total - st.seen);
+    const dLeft = daysLeft();
+    const goal = left > 0 ? Math.ceil(left / Math.max(1, dLeft)) : 0;
     const R = 34, C = 2 * Math.PI * R;
     const p = pct(st.seen, st.total);
     const streak = (() => {
@@ -425,8 +429,8 @@
       <div class="hero">
         <div class="row" style="align-items:flex-start">
           <div style="flex:1;min-width:0">
-            <h1>距离 12 月 26 日考试还有 ${daysLeft()} 天</h1>
-            <p class="sub">334 道题，每天 20 题，17 天刚好过完一轮。</p>
+            <h1>距离 12 月 26 日考试还有 ${dLeft} 天</h1>
+            <p class="sub">还剩 ${left} 题未练 · 每天 ${goal} 题，考前刚好过完一轮。</p>
           </div>
           <svg class="ring" viewBox="0 0 84 84" style="width:72px;height:72px">
             <circle class="bg" cx="42" cy="42" r="${R}"/>
@@ -451,10 +455,10 @@
 
         <div class="card pad">
           <div class="row" style="margin-bottom:12px"><h2>今日进度</h2><span class="spacer"></span>
-            <span class="tag ${today.n >= 20 ? 'ok' : 'brand'}">${today.n} / 20 题</span></div>
-          <div class="progressline"><i style="width:${Math.min(100, (today.n / 20) * 100)}%"></i></div>
+            <span class="tag ${today.n >= goal && goal > 0 ? 'ok' : 'brand'}">${today.n} / ${goal || 0} 题</span></div>
+          <div class="progressline"><i style="width:${goal > 0 ? Math.min(100, (today.n / goal) * 100) : 100}%"></i></div>
           <p class="sub" style="margin-top:9px;font-size:12.5px">
-            ${today.n >= 20 ? '今天的任务完成了，再刷几题可以提前冲刺 🎉' : `还差 ${20 - today.n} 题完成今日目标，大约 ${Math.ceil((20 - today.n) * 1.5)} 分钟。`}
+            ${left === 0 ? '全部题目都练过了，进入复习巩固阶段吧 🎉' : (today.n >= goal ? '今天的任务完成了，再刷几题可以提前冲刺 🎉' : `还差 ${goal - today.n} 题完成今日目标，大约 ${Math.ceil((goal - today.n) * 1.5)} 分钟。`)}
           </p>
         </div>
 
@@ -480,9 +484,10 @@
 
   function daysLeft() {
     const now = new Date();
+    const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const target = new Date(now.getFullYear(), 11, 26); // Dec 26
-    if (target < now) target.setFullYear(target.getFullYear() + 1);
-    return Math.max(0, Math.ceil((target - now) / 86400000));
+    if (target < today0) target.setFullYear(target.getFullYear() + 1);
+    return Math.max(0, Math.round((target - today0) / 86400000));
   }
 
   /* ================================================================ SPEECH (Web Speech API) */
