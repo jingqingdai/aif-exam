@@ -451,6 +451,12 @@
           <span class="btn primary sm">开始复习</span>
         </button>` : ''}
 
+        ${left > 0 ? `<button class="card pad" data-go="/practice?kind=unseen&r=1" style="display:flex;align-items:center;gap:12px;text-align:left;width:100%;border-color:color-mix(in srgb,var(--brand) 40%,var(--line));background:var(--brand-soft)">
+          <span style="font-size:22px">🎯</span>
+          <span style="flex:1"><b style="display:block;font-size:14.5px">只练没做过的题（${left} 题）</b><span class="sub" style="font-size:12.5px">一键跳过已练题，专攻新题，快速过完这一轮</span></span>
+          <span class="btn primary sm">开始</span>
+        </button>` : ''}
+
         <div class="modegrid">${modes}</div>
 
         <div class="card pad">
